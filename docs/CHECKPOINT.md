@@ -16,7 +16,10 @@
   - Summary: `tools/harness/analysis/aurek_m10.py logs --window=120,170`.
   - Original states: `orig_states.py DIRS` (heuristic: proximity to veh0).
 - **Caches (cloud, temporary):** /tmp/ad (original runs c2 r1 h1 g0 o2 = 134-168 s each; vl0 trace; Aurek runs vp*, vr*, vs*).
-- **Next:**
-  1. The idle player dies in Aurek at the original's spot (vs1/vs2 by 89-100 s; ph1 with AK_LOG_HITS=2 survived to 3400 frames): find who hits him (AK_LOG_HITS victim = the player) and compare with the original (gdb: the player's health over time, its attackers).
-  2. Then 0892CC00.
-  3. Then decide whether M10 can close; then the M10-coupled items (the AT-AT post as an AI target, mounted capture).
+- **Next (exact):**
+  1. **Why the idle player dies in Aurek.**
+     - Aurek (ph2 log, seed 1, AK_LOG_HITS=2): Alliance soldiers who drove to 100005 and got out hit the player 15 times (7.5 / 10.5 a hit, the 0.3 bot modifier) and killed him.
+     - The original (vl0 trace): Alliance raider 30d64 got out of Carrion 30d49 at 149,103 (4 m from the player) at about 33 s. It stood capturing 100005 (order 3f2 post 100005) until it vanished (died) at f2820 (47 s). The player's health went 133 -> 103 once, at about 37 s, then held to 181 s.
+     - Next trace: who kills that raider in the original. gdb on the damage applier 089E1FDC (victim, attacker, amount), with objects 18955 (class 8010, 127,94) and 18956 (class 800f, 134,96) near the base as suspects. Then compare with Aurek's defenders at 100005.
+  2. Then 0892CC00 (what clears +329).
+  3. Then decide whether M10 can close: shares are in range; tickets and captures need runs where the player lives. Then the M10-coupled items (mounted capture).
