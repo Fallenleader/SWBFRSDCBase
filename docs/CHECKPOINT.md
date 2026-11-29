@@ -18,7 +18,7 @@
 - **Caches (cloud, temporary):** /tmp/ad (original runs c2 r1 h1 g0 o2 = 134-168 s each; vl0 trace; Aurek runs vp*, vr*, vs*).
 - **Next (exact):**
   1. **The walker pilot, continued.** Contract so far: docs/contracts/walker_pilot.md (0x423 and 0x457's state graph, recovered statically).
-     - Next to read: 0x489 (08951414, with the 20 / 25 values), 0x48A (08953304), 0x48B (08951840 / 08952410 / 08953C0C / 08954054), 08952CA0 (the order point) and 0895FEF8 (the sensor's target test).
+     - 0x489's layout and first two states are in the contract (row 7); read its update 08951840 from L_08951B6C on (states 3-7 per jump table 0x08ADA994), then 0x48A (08953304), 0x48B (08951840 / 08952410 / 08953C0C / 08954054), 08952CA0 (the order point) and 0895FEF8 (the sensor's target test).
      - Confirm the state graph live: extend walker_pilots.py to break on 089528F8 (node, new state) and log the AT-ST's position and target.
      - Then port it to Aurek's walkers (replacing the post-driving code for walkers not on rails), decision-check it, and run the 3-seed suite with AK_TEST_SPAWN=152.2,1.49,106.8,0,1.
   2. Then 0892CC00 (what clears +329), and the M10 close-out decision.
