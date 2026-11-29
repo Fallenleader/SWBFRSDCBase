@@ -317,3 +317,4 @@ Reports fall after M5, M10 and M15.
 - 2026-11-24 M10: vehicle use measured against the original; raiders join squads; Aurek's Alliance still rides 55-67 % of the time (original 11-42 %).
 - 2026-11-24 M10: runner deaths match the original after all; the gap is how long Aurek's Alliance stays aboard.
 - 2026-11-24 M10: driver exits measured (park at a held post, out after 6-12 s); a guessed rule tried and left off; the pilot's exit is next to read.
+- 2026-11-29 M10: the ground AI pilot (0x420/0x456) recovered from the code and ported, raiders keep off vehicles, vehicles block each other; the Alliance's aboard / bound / squad shares are now inside the original's ranges (120-170 s window). The workflow for the whole project is docs/WORKFLOW.md.

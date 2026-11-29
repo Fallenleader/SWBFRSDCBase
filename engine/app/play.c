@@ -139,6 +139,34 @@ static void mover_box(const ak_play *p, u32 k, ak_box *b)   /* a moving hull's b
                   2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y), mv->pos[2] };
     ak_box_place(b, mv->mn, mv->mx, W);
 }
+/* ground vehicles block each other (every vehicle is a physics body of group 4 that collides with all, 089CB944; seen live on Boz Pity:
+ * two Carrion_Spat driven head-on stopped dead 4.3 m apart at (-69, 100) and two more stalled behind the abandoned pair - the
+ * pilots' move watchdog then gave up and put the drivers out).  Each overlapping pair is pushed apart along the ground, half each,
+ * and loses its closing speed [assumed: the equal split - the bodies' masses not read].  The player's vehicle is pushed by
+ * bodies_push; placed walkers' bodies stay at their spawn and are left out (as for soldiers).  AK_VEHICLE_PUSH=0: off. */
+static void vehicles_push(ak_play *p, const ak_model_set *m)
+{
+    static int on = -1; if (on < 0) on = ak_setting_int("AK_VEHICLE_PUSH", 1);
+    if (!on) return;
+    ak_box a, o; f32 push[3];
+    for (u32 i = 0; i < p->nveh; i++) {
+        ak_vehicle *vi = &p->veh[i];
+        if (!vi->alive || !vi->def || (s32)i == p->in_veh || (vi->def->kind == AK_VEH_FLYER && vi->flying) || (p->vspawn[i].fixed && vi->def->kind == AK_VEH_WALKER)) continue;
+        for (u32 j = i + 1; j < p->nveh; j++) {
+            ak_vehicle *vj = &p->veh[j];
+            if (!vj->alive || !vj->def || (s32)j == p->in_veh || (vj->def->kind == AK_VEH_FLYER && vj->flying) || (p->vspawn[j].fixed && vj->def->kind == AK_VEH_WALKER)) continue;
+            f32 dx = vi->pos[0] - vj->pos[0], dz = vi->pos[2] - vj->pos[2], r = vi->def->radius + vj->def->radius + 2.0f;
+            if (dx * dx + dz * dz > r * r) continue;
+            vehicle_box(m, vi, &a); vehicle_box(m, vj, &o);
+            if (!ak_box_push(&a, &o, push)) continue;
+            push[1] = 0; f32 l2 = push[0] * push[0] + push[2] * push[2]; if (l2 < 1e-10f) continue;
+            for (int k = 0; k < 3; k += 2) { vi->pos[k] += push[k] * 0.5f; vj->pos[k] -= push[k] * 0.5f; }
+            f32 rv = ((vi->vel[0] - vj->vel[0]) * push[0] + (vi->vel[2] - vj->vel[2]) * push[2]) / l2;
+            if (rv < 0) for (int k = 0; k < 3; k += 2) { vi->vel[k] -= rv * push[k] * 0.5f; vj->vel[k] += rv * push[k] * 0.5f; }
+        }
+    }
+}
+
 static void bodies_push(ak_play *p, const ak_model_set *m)
 {
     ak_box me, o; f32 push[3];
@@ -606,7 +634,7 @@ placed:
     AK_VERBOSE("bot", "bot %u (team %d) spawns at %.1f %.1f %.1f", idx, b->team, pos[0], pos[1], pos[2]);
     b->alive = true; b->dead_t = 0; b->state = PLAY_IDLE; b->clip_t = rnd(&b->seed); b->land_t = 0; b->was_ground = true; b->idle_var = -1; b->idle_t = (rnd(&b->seed) + 0.5f) * 2.5f;
     b->rt_i = 0; b->rt_q = 0; b->rt_wait = -1; b->rt_on = b->uspawn >= 0 && (u32)b->uspawn < p->nuspawn && p->uspawn[b->uspawn].route;
-    b->goal = -1; b->link_goal = -1; b->raider = false; b->park_t = 0; b->ctf_role = -1; b->npath = b->path_i = 0; b->holding = false; b->enemy = -1; b->fenemy = -1; b->nmem = 0; b->sense_dt = 0; b->think_t = rnd(&b->seed) * 0.3f; b->goal_t = 0;
+    b->goal = -1; b->link_goal = -1; b->raider = false; b->park_t = 0; b->mv_on = false; b->ctf_role = -1; b->npath = b->path_i = 0; b->holding = false; b->enemy = -1; b->fenemy = -1; b->nmem = 0; b->sense_dt = 0; b->think_t = rnd(&b->seed) * 0.3f; b->goal_t = 0;
     b->stuck_t = 0; memcpy(b->stuck_pos, pos, 12); b->veh = b->want_veh = -1; b->rev_t = 0; b->vstucks = 0; b->veh_cool = 0;
     b->wants_veh = p->bot_drive > 0 && rnd(&b->seed) < p->bot_drive;   /* the spawner's chance (089800C8: random % 100 < +0xEC, 100 by default - 0897E594) */
     ak_target *t = &p->target[1 + idx];
@@ -1678,6 +1706,38 @@ static void commander_update(ak_play *p, f32 dt)
     }
 }
 
+/* ---- the ground AI pilot of speeder bikes and creatures (recovered 2026-11-29; contract in docs/contracts/vehicle_pilot.md)
+ * 0895AD58 gives the pilot node 0x420 when the vehicle's tank_type (vehicle +204) is speeder_bike (0xB391260C) or creature_tank
+ * (0xE11220EA); hover_tank / track_tank get 0x41F (not recovered).  0x420 hands over to node 0x456 (0894F15C -> 1110), whose states
+ * (0894F4F4, jump table 0x08ADA778) are: 1 drive - draw a post and start the move 0x480 to it; 2 out at once (089D1F3C); 3 give up -
+ * vehicle +232 |= 0xC, the driver (vehicle +252) wants a vehicle again (+200 bit 5) and is a raider (+329 = 1), and the vehicle's
+ * timer +212 = 1.0 s with +228 |= 0x80, so its update (089D11E4 -> L_089D14FC) puts everyone out 1 s later.  The update (0894F424):
+ * state 0 -> 1; in 1, once the move has ended (flags bit 3 / 4), state 2 if the blueprint names an AnimTakeoff (089D0B60: key
+ * 0x11145057) else 3.  Checked live (tools/harness/gdb/vehicle_lifecycle.py, Boz Pity, 11 Carrion_Spat trips): every trip ended in
+ * state 3 and the exit came 60 frames later. */
+static bool pilot_0x420(const ak_vehicle_def *d) { return d && (d->kind == AK_VEH_CREATURE || d->kind == AK_VEH_SPEEDER); }
+static bool post_capturable(const ak_post *q) { return !q->disabled && !q->absent && !q->mobile && !(q->flags & 1); }
+/* node 0x456 state 1's draw (0894F4F4 L_0894F564..L_0894F97C): over the post list, the posts that exist (+5, +64), are not flagged
+ * +192 bit 1 and are not the vehicle's side's (+12 against vehicle +12) are counted (n_all); those of them also without bit 0 (not
+ * capturable: the AT-AT's carried post has flags 0x5) are the candidates, one drawn at random (the game's generator, D_08B25AC0,
+ * % count).  With none: up to 5 tries of entry (random % n_all) of the list of every capturable post (0894FB38), taken if more than
+ * 20 m away (d^2 > 400, D_08AEDC58); still none: a move with no target, which ends at once (then state 3).  Aurek draws from the bot's
+ * own generator [the original's sequence is not reproduced]; n_all = 0 divides by zero in the original [uncertain: the PSP's divu by
+ * zero - Aurek takes no post]. */
+static s32 pilot_post_draw(ak_play *p, ak_play_bot *b, const f32 *from)
+{
+    u32 cand[AK_MAX_POSTS], nc = 0, nall = 0;
+    for (u32 i = 0; i < p->cq.nposts; i++) { const ak_post *q = &p->cq.post[i];
+        if (q->disabled || q->absent || p->match.post[i].owner == b->team) continue;
+        nall++; if (post_capturable(q)) cand[nc++] = i; }
+    if (nc) return (s32)cand[(u32)(rnd(&b->seed) * 4294967296.0) % nc];
+    u32 any[AK_MAX_POSTS], na = 0; for (u32 i = 0; i < p->cq.nposts; i++) if (post_capturable(&p->cq.post[i])) any[na++] = i;
+    for (int k = 0; k < 5 && nall; k++) { u32 j = (u32)(rnd(&b->seed) * 4294967296.0) % nall; if (j >= na) continue;
+        const f32 *q = p->cq.post[any[j]].pos; f32 dx = q[0] - from[0], dy = q[1] - from[1], dz = q[2] - from[2];
+        if (dx * dx + dy * dy + dz * dz > 400.0f) return (s32)any[j]; }
+    return -1;
+}
+
 static void bot_choose_goal(ak_play *p, ak_play_bot *b)
 {
     if (p->have_ctf && b->veh < 0 && bot_ctf_goal(p, b, (u32)(b - p->bot))) return;
@@ -1716,6 +1776,25 @@ static void bot_choose_goal(ak_play *p, ak_play_bot *b)
         }
         if (k >= 0) best = k;
         else { b->goal = -2; b->holding = true; b->goal_t = 1.0f; memcpy(b->hold, b->ch.pos, 12); b->npath = b->path_i = 0; return; }
+    }
+    if (b->veh >= 0 && p->have_cq && pilot_0x420(p->veh[b->veh].def) && ak_setting_int("AK_PILOT_0x420", 1)) {
+        /* node 0x456's drive state: one post drawn per trip (above), the move 0x480 to it (0894483C: the target is the navigation
+           graph's point for the post - 152.2 106.8 for 100005 at 150.9 102.3 - read live; Aurek: the post's nearest nav node
+           [assumed: the same point]), arrival radius 5.0 (D_08AEDC54 into move +112), and the move's watchdog seeded with the
+           pilot's speed (08945930: lo + (hi - lo) x 0.25, lo = max(StallSpeed, 2), hi = max(CruisingSpeed, 10) from 0895A6D0 -
+           11.5 for Carrion_Spat, 7.75 for the track tanks, both seen live) */
+        const ak_vehicle *vh = &p->veh[b->veh]; const ak_vehicle_def *d = vh->def;
+        s32 g = pilot_post_draw(p, b, vh->pos);
+        b->goal = g; b->holding = false; b->goal_t = 1e9f; b->link_goal = -1; b->park_t = 0; b->mv_on = true; b->mv_d = -1;
+        f32 lo = fmaxf(d->stall_speed, 2.0f), hi = fmaxf(d->cruise, 10.0f); b->mv_s = lo + (hi - lo) * 0.25f;
+        memcpy(b->mv_from, vh->pos, 12);
+        if (g < 0) { memcpy(b->hold, vh->pos, 12); b->npath = b->path_i = 0; return; }
+        s32 nn = ak_nav_nearest(&p->nav, p->cq.post[g].pos, 40.0f);
+        memcpy(b->hold, nn >= 0 ? p->nav.node[nn].pos : p->cq.post[g].pos, 12);
+        bot_route(p, b, b->hold);
+        if (ak_setting_int("AK_DEBUG_PILOT", 0)) AK_INFO("pilot", "%.1f s: bot %d (team %d) in %s draws post %d, target %.1f %.1f %.1f (post %.1f %.1f %.1f), speed seed %.2f",
+            p->clock, (int)(b - p->bot), b->team, d->name, g, b->hold[0], b->hold[1], b->hold[2], p->cq.post[g].pos[0], p->cq.post[g].pos[1], p->cq.post[g].pos[2], b->mv_s);
+        return;
     }
     if (b->veh >= 0 && p->have_cq && ak_setting_int("AK_DRIVER_RANDOM_POST", 1)) {
         /* a ground vehicle's AI pilot (read live, gdb sampling the pilot made by 08957080: node 0x420 -> 0x456 -> the move 0x480
@@ -2876,6 +2955,12 @@ static f32 clampf(f32 x, f32 lo, f32 hi) { return x < lo ? lo : x > hi ? hi : x;
  * the soldier stops wanting one.  [assumed: Aurek leaves out the placed walkers, as before; AK_BOT_VEHICLES scales the chance] */
 static bool bot_take_vehicle(ak_play *p, ak_play_bot *b)
 {
+    /* a raider (out of a vehicle: +329 = 1) is not given a vehicle - the squad AI's pass (08925E98, L_08925F70..L_089260B4) takes only
+       units wanting one (+200 bit 5) with +329 == 0, no vehicle reserved (+224 == 999), alive and of the side; +329 is cleared by
+       0892CC00 (a squad routine, not read) and at spawn.  Seen on the original (5 Boz Pity runs, RS_AI_BOTS): no raider lost the flag
+       while alive (runs of 1-110 s, all to the end or death) [the 20 s wait below is Aurek's, now only for AK_RAIDER_NO_VEHICLE=0] */
+    static int rnv = -1; if (rnv < 0) rnv = ak_setting_int("AK_RAIDER_NO_VEHICLE", 1);
+    if (rnv && b->raider) return false;
     if (!b->wants_veh || b->veh_cool > 0) return false;
     if (p->have_ctf && ctf_carrying(p, (s32)(1 + (b - p->bot)))) return false;   /* (a flag carrier cannot board: 08A0AF14) */
     s32 best = -1; f32 bd = 1e30f;
@@ -2915,7 +3000,7 @@ static void bot_board(ak_play *p, ak_play_bot *b, u32 idx, u32 v)
     ak_vehicle *vh = &p->veh[v];
     vh->driver = (s32)(1 + idx); vh->aim_yaw = vh->aim_pitch = 0; vh->volley_t = 0;
     vh->team = b->team; vh->open = false; p->target[VT(p, v)].team = b->team;   /* (the vehicle takes its occupant's side, 089D29D8) */
-    b->veh = (s32)v; b->want_veh = -1; b->raider = false; b->park_t = 0; b->enemy = -1; b->rev_t = 0; b->vstuck_t = 0; b->vstucks = 0; b->run_t = 0;
+    b->veh = (s32)v; b->want_veh = -1; b->raider = false; b->park_t = 0; b->mv_on = false; b->enemy = -1; b->rev_t = 0; b->vstuck_t = 0; b->vstucks = 0; b->run_t = 0;
     memcpy(b->ch.pos, vh->pos, 12); memcpy(b->vstuck_pos, vh->pos, 12);
     b->fly_alt = vh->pos[1]; b->role = 0; b->role_obj = -1; b->role_leg = 0; b->fly_phase = 0; b->fly_t = rnd(&b->seed) * 2.0f;
     p->target[1 + idx].alive = false;                                         /* the soldier is inside: the vehicle is the target now */
@@ -3412,7 +3497,7 @@ static void bot_drive(ak_play *p, const ak_model_set *m, ak_play_bot *b, u32 idx
                                                   d->target_range > 0 ? d->target_range : 100.0f, true);
         if (e != b->enemy) { if (e >= 0 && b->enemy < 0) b->react_t = 0.4f + rnd(&b->seed) * 0.4f; b->enemy = e; }
         bool held = b->goal >= 0 && p->match.post[b->goal].owner == b->team && p->match.post[b->goal].progress >= p->cq.post[b->goal].amount;
-        if (b->goal < 0 || (held && b->goal_t <= 0 && !ak_setting_int("AK_DRIVER_RANDOM_POST", 1))) bot_choose_goal(p, b);   /* (a random post may be its own: kept until reached) */
+        if (!(pilot_0x420(d) && ak_setting_int("AK_PILOT_0x420", 1)) && (b->goal < 0 || (held && b->goal_t <= 0 && !ak_setting_int("AK_DRIVER_RANDOM_POST", 1)))) bot_choose_goal(p, b);   /* (a random post may be its own: kept until reached) */
     }
     /* the way: route nodes (passed within the vehicle's size), then the post */
     f32 want[3]; bool last = b->path_i >= b->npath;
@@ -3422,25 +3507,64 @@ static void bot_drive(ak_play *p, const ak_model_set *m, ak_play_bot *b, u32 idx
         if (dx * dx + dz * dz < r * r) b->path_i++;
     } else memcpy(want, b->hold, 12);
     f32 dx = want[0] - vh->pos[0], dz = want[2] - vh->pos[2], dl = sqrtf(dx * dx + dz * dz);
+    static int p420 = -1; if (p420 < 0) p420 = ak_setting_int("AK_PILOT_0x420", 1);
+    if (p420 && pilot_0x420(d)) {
+        /* (the pilot above) the 1 s before the vehicle puts its driver out: no move node, so no driving */
+        if (b->park_t > 0) { vh->steer = vh->throttle = vh->strafe = 0; vh->brake = false;
+            b->park_t -= dt; if (b->park_t <= 0) { b->park_t = 0; bot_exit(p, b, idx); } return; }
+        if (!b->mv_on) { b->goal = -1; bot_choose_goal(p, b); }
+        /* the move's end: within its radius of the target (5 m, 0895FBAC) or stalled - 08944E14 while moving keeps s += (|d - d_prev|
+           / dt - s) x dt x 0.5 (D_08AED9E8) and ends the move (flags |= 0x18) when s < 0.1 (D_08AED9EC); d is the 3-D distance to
+           the target.  Seen live: trips ended at 4.4-4.9 m, and stalled at 80-223 m with s 0.095-0.099 */
+        f32 tx = b->hold[0] - vh->pos[0], ty = b->hold[1] - vh->pos[1], tz = b->hold[2] - vh->pos[2], d3 = sqrtf(tx * tx + ty * ty + tz * tz);
+        f32 hx = tx, hz = tz; bool end = b->goal < 0 || hx * hx + hz * hz < 25.0f;   /* (0895FBAC: horizontal d^2 < 5^2, |dy| < 100) */
+        if (ak_setting_int("AK_DEBUG_PILOT", 0) >= 2 && (p->frame_no % 60) == 0) AK_INFO("pilot", "%.1f s: bot %d at %.1f %.1f d %.1f s %.2f node %u/%u want %.1f %.1f thr %.2f spd %.1f", p->clock, (int)(b - p->bot), vh->pos[0], vh->pos[2], d3, b->mv_s, b->path_i, b->npath, want[0], want[2], vh->throttle, sqrtf(vh->vel[0] * vh->vel[0] + vh->vel[2] * vh->vel[2]));
+        if (!end && dt > 0) { if (b->mv_d >= 0) b->mv_s += (fabsf(d3 - b->mv_d) / dt - b->mv_s) * dt * 0.5f; b->mv_d = d3; end = b->mv_s < 0.1f; }
+        if (end) {
+            b->mv_on = false;
+            if (ak_setting_int("AK_DEBUG_PILOT", 0)) AK_INFO("pilot", "%.1f s: bot %d (team %d) %s move ends %s at %.1f m (s %.3f), %.1f %.1f %.1f",
+                p->clock, (int)(b - p->bot), b->team, d->name, d3 < 5.0f ? "there" : b->goal < 0 ? "with no target" : "stalled", d3, b->mv_s, vh->pos[0], vh->pos[1], vh->pos[2]);
+            if (*ak_bp_string(d->bp, "AnimTakeoff", "")) { bot_exit(p, b, idx); return; }   /* state 2 */
+            b->park_t = 1.0f; vh->steer = vh->throttle = vh->strafe = 0; return;           /* state 3 */
+        }
+        /* the move's path follower (08945410): the closest point on the current leg (08835730), the leg passed when that point is its
+           end (|P - end|^2 < 1e-6, D_08AEDA08), and the point steered for 5 m (D_08AEDA0C) further along the path from there; the speed
+           asked of the pilot is the seed above (0895A8A0 with 08945930) - 11.5 m/s for Carrion_Spat [assumed: Aurek's throttle for that
+           speed is speed x VelDamp / MaxAcc, the creature step's steady state; slowing for sharp turns is Aurek's] */
+        f32 pts[130][3]; u32 np = 0;
+        memcpy(pts[np++], b->path_i > 0 && b->path_i <= b->npath ? p->nav.node[b->path[b->path_i - 1]].pos : b->mv_from, 12);
+        for (u32 k = b->path_i; k < b->npath && np < 129; k++) memcpy(pts[np++], p->nav.node[b->path[k]].pos, 12);
+        memcpy(pts[np++], b->hold, 12);
+        f32 cp[3]; u32 seg = 0;
+        for (;;) {
+            const f32 *A = pts[seg], *Bq = pts[seg + 1]; f32 ab[3] = { Bq[0] - A[0], 0, Bq[2] - A[2] }, l2 = ab[0] * ab[0] + ab[2] * ab[2];
+            f32 t = l2 > 1e-9f ? ((vh->pos[0] - A[0]) * ab[0] + (vh->pos[2] - A[2]) * ab[2]) / l2 : 1.0f; t = clampf(t, 0, 1);
+            for (int k = 0; k < 3; k++) cp[k] = A[k] + (Bq[k] - A[k]) * t;
+            if (t >= 1.0f - 1e-6f && seg + 2 < np) { seg++; if (b->path_i < b->npath) b->path_i++; continue; }
+            break;
+        }
+        f32 look = 5.0f, car[3]; memcpy(car, cp, 12);
+        for (u32 k = seg + 1; k < np && look > 0; k++) {
+            f32 ex = pts[k][0] - car[0], ez = pts[k][2] - car[2], el = sqrtf(ex * ex + ez * ez);
+            if (el >= look) { f32 f = look / el; car[0] += ex * f; car[1] += (pts[k][1] - car[1]) * f; car[2] += ez * f; look = 0; }
+            else { memcpy(car, pts[k], 12); look -= el; }
+        }
+        f32 cx = car[0] - vh->pos[0], cz = car[2] - vh->pos[2];
+        f32 dyaw = cx * cx + cz * cz > 0.25f ? wrap(atan2f(-cx, -cz) - vh->yaw) : 0;
+        f32 lo2 = fmaxf(d->stall_speed, 2.0f), hi2 = fmaxf(d->cruise, 10.0f), want_v = lo2 + (hi2 - lo2) * 0.25f;
+        f32 thr = d->max_acc > 0 ? clampf(want_v * d->vel_damp / d->max_acc, 0, 1) : 1.0f;
+        if (fabsf(dyaw) > 1.3f) thr *= 0.25f; else if (fabsf(dyaw) > 0.6f) thr *= 0.6f;
+        vh->steer = clampf(-dyaw * 2.5f, -1, 1); vh->throttle = thr; vh->strafe = 0; vh->brake = false;
+        bot_vehicle_gun(p, m, b, v, dt, d->turret_model < 0 && d->kind != AK_VEH_HOVER && d->kind != AK_VEH_TRACK && d->kind != AK_VEH_WALKER);
+        return;
+    }
     if (b->goal >= 0) {                                                       /* there */
         const f32 *pp = p->cq.post[b->goal].pos; f32 gx = pp[0] - vh->pos[0], gz = pp[2] - vh->pos[2];
         if (gx * gx + gz * gz < 12.0f * 12.0f) {
             const ak_post_state *ps = &p->match.post[b->goal];
             if (ps->owner != b->team || ps->progress < p->cq.post[b->goal].amount) { bot_exit(p, b, idx); return; }
-            if (!ak_setting_int("AK_DRIVER_PARK_EXIT", 0) && b->goal_t <= 0) bot_choose_goal(p, b);
+            if (b->goal_t <= 0) bot_choose_goal(p, b);
         }
-        /* at a post its side holds, the driver parks and gets out (measured on the original, Boz Pity c2 / r1 / h1 / g0 / o2,
-           RS_AI_BOTS with the vehicles' positions: the Alliance's drivers got out after 12-82 s aboard, 22 exits - 13 by a post their
-           side held (100006 / 100007, 5-86 m off, most at 26-31 m) after standing 6-12 s, the rest at the Empire's 100005 within 9 m)
-           [assumed: parked within 30 m of the goal post, out after 9 s standing - the pilot's own rule not read] */
-        static int pe = -1; if (pe < 0) pe = ak_setting_int("AK_DRIVER_PARK_EXIT", 0);
-        if (pe && gx * gx + gz * gz < 30.0f * 30.0f && p->match.post[b->goal].owner == b->team) {
-            if (b->park_t <= 0) b->park_t = 9.0f;
-            vh->steer = 0; vh->throttle = 0; vh->strafe = 0; vh->brake = true;
-            b->park_t -= dt; if (b->park_t <= 0.001f) { b->park_t = 0; bot_exit(p, b, idx); }
-            return;
-        }
-        b->park_t = 0;
     }
     f32 dyaw = dl > 0.5f ? wrap(atan2f(-dx, -dz) - vh->yaw) : 0;
     f32 thr = fabsf(dyaw) > 1.3f ? 0.25f : fabsf(dyaw) > 0.6f ? 0.6f : 1.0f;
@@ -4853,7 +4977,7 @@ void ak_play_update(ak_play *p, const ak_model_set *m, const ak_input *in, f32 d
         mv->t += dt; f32 u = mv->len > 0 ? mv->t / mv->len : 1; if (u >= 1) { u = 1; mv->moving = false; }
         for (int c = 0; c < 3; c++) mv->pos[c] = mv->p0[c] + (mv->p1[c] - mv->p0[c]) * u;
     }
-    bodies_push(p, m);
+    bodies_push(p, m); vehicles_push(p, m);
     turrets_update(p, m, dt);
     if (p->have_cq) mobile_posts(p, m);
     ak_projs_update(&p->projs, &p->col, p->target, NT(p), p->cp.gravity, dt, proj_boom, p);

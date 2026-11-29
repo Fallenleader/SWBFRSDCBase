@@ -2121,6 +2121,9 @@ textures and how they are used. Section R lists only what must be in place so th
     vs Aurek; whether the original lets the Alliance take an empty AT-ST; the -229 -44 vehicle's kind.
   - Driver exits (M10, 2026-11-24): the original's drivers get out at held posts after parking 6-12 s (13 of 22); AK_DRIVER_PARK_EXIT
     (off) tried it without a clear gain. Next: read the vehicle AI pilot's exit (node 0x420 / 0x456 children) instead of guessing.
+  - Vehicle pilot (M10, 2026-11-29): speeder/creature pilot 0x420/0x456 recovered and ported (docs/contracts/vehicle_pilot.md); raiders
+    take no vehicle (08925E98); vehicles block each other. Open: 0x41F (track/hover tanks) and 0x423 (walkers) not recovered; 0892CC00
+    (what clears +329) not read; the post's nav point (Aurek: nearest node; 100005 6 m off); the push split; Aurek's throttle mapping.
   - CTF traced (the rules above): flags are class 0x8019 spawners (ENTI type 25: team word after the mask block, 2 = the
     neutral flag of CTF1) that make a carried flag object (class 0x8018, 089F8238); bases are class 0x8017 (type 23: team, capture
     radius, 4-5 m).  Flag update 089F6658: picked up within 4 m (space 400) by a live soldier of another team (HCTF: any; heroes
