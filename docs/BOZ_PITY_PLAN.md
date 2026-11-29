@@ -318,3 +318,4 @@ Reports fall after M5, M10 and M15.
 - 2026-11-24 M10: runner deaths match the original after all; the gap is how long Aurek's Alliance stays aboard.
 - 2026-11-24 M10: driver exits measured (park at a held post, out after 6-12 s); a guessed rule tried and left off; the pilot's exit is next to read.
 - 2026-11-29 M10: the ground AI pilot (0x420/0x456) recovered from the code and ported, raiders keep off vehicles, vehicles block each other; the Alliance's aboard / bound / squad shares are now inside the original's ranges (120-170 s window). The workflow for the whole project is docs/WORKFLOW.md.
+- 2026-11-29 M10: damage traced on the original - the AT-AT head and a driven AT-ST do most of the Empire's harm in mid-map; the AT-ST runs the fight node 0x457 (moves 0x489/0x48A/0x48B), which Aurek lacks. Next: recover those moves.
