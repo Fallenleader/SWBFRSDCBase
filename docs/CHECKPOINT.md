@@ -17,11 +17,8 @@
   - Original states: `orig_states.py DIRS` (heuristic: proximity to veh0).
 - **Caches (cloud, temporary):** /tmp/ad (original runs c2 r1 h1 g0 o2 = 134-168 s each; vl0 trace; Aurek runs vp*, vr*, vs*).
 - **Next (exact):**
-  1. **The walker pilot.**
-     - The AT-ST pilot is node 0x423 (08951020; update 08951054; set-state 089510EC with jump tables 0x08ADA934 / 0x08ADA964; children 1111 = 0x457 and 1163 = 0x48B, +116 from D_08AEDCA8).
-     - In state 3 it runs the fight node 0x457, whose moves are 0x489 / 0x48A / 0x48B. Recover them, then the soldier sensor's target choice, as used by an AT-ST.
-     - Port it to Aurek for walkers (AK_VEH_WALKER, not placed on rails) and replace the post-driving code for them.
-     - Evidence: tools/harness/gdb/walker_pilots.py (/tmp/walker_pilots.log: node chain every 60 frames; for 0x489, words 8-14 hold 20, 25 and a target point).
-     - Damage trace: tools/harness/gdb/damage_log.py (/tmp/damage_log.log, /tmp/ad/dm0).
-  2. Then re-check the idle player's survival and the 3-seed suite (the player died in Aurek at 89-100 s; the original's never in 72-168 s).
-  3. Then 0892CC00 (what clears +329), and the M10 close-out decision.
+  1. **The walker pilot, continued.** Contract so far: docs/contracts/walker_pilot.md (0x423 and 0x457's state graph, recovered statically).
+     - Next to read: 0x489 (08951414, with the 20 / 25 values), 0x48A (08953304), 0x48B (08951840 / 08952410 / 08953C0C / 08954054), 08952CA0 (the order point) and 0895FEF8 (the sensor's target test).
+     - Confirm the state graph live: extend walker_pilots.py to break on 089528F8 (node, new state) and log the AT-ST's position and target.
+     - Then port it to Aurek's walkers (replacing the post-driving code for walkers not on rails), decision-check it, and run the 3-seed suite with AK_TEST_SPAWN=152.2,1.49,106.8,0,1.
+  2. Then 0892CC00 (what clears +329), and the M10 close-out decision.
